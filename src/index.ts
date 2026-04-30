@@ -21,6 +21,35 @@ interface ProviderRequestEvent {
   payload?: unknown;
 }
 
+interface ExtensionLikeContext {
+  model?: { api?: string; provider?: string };
+}
+
+type PayloadShape = "messages" | "input";
+
+type ProviderAdapter = {
+  name: string;
+  providerApis: ReadonlySet<string>;
+  payloadShape: PayloadShape;
+  contentType: "text" | "input_text";
+};
+
+const ANTHROPIC_ADAPTER: ProviderAdapter = {
+  name: "anthropic-messages",
+  providerApis: new Set(["anthropic-messages"]),
+  payloadShape: "messages",
+  contentType: "text",
+};
+
+const OPENAI_RESPONSES_ADAPTER: ProviderAdapter = {
+  name: "openai-responses",
+  providerApis: new Set(["openai-responses", "azure-openai-responses", "openai-codex-responses"]),
+  payloadShape: "input",
+  contentType: "input_text",
+};
+
+const PROVIDER_ADAPTERS = [ANTHROPIC_ADAPTER, OPENAI_RESPONSES_ADAPTER] as const;
+
 /** Register the pi-reminders extension hooks and event listeners. */
 export function registerReminderExtension(
   pi: ExtensionAPI,
@@ -58,16 +87,70 @@ export function registerReminderExtension(
     manager.expireTurn();
   });
 
-  pi.on("before_provider_request", async (event: ProviderRequestEvent) => {
+  (pi as any).on("context", (event: { messages?: unknown[] }, ctx: ExtensionLikeContext) => {
+    const providerApi = getProviderApi(ctx);
     const snapshot = manager.snapshot();
 
-    if (!isSupportedProviderPayload(event.payload)) {
+    if (selectProviderAdapter(providerApi)) return;
+    if (snapshot.count === 0) return;
+
+    const trailer = manager.renderForRequest();
+    if (!trailer) {
+      writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+        snapshot,
+        trailer: null,
+        inserted: false,
+        providerApi,
+        strategy: "context-fallback-empty",
+        skippedReason: "empty_trailer",
+      }));
+      return;
+    }
+
+    const result = appendTrailerToContextMessages(event.messages, trailer);
+    const inserted = result !== undefined;
+    writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+      snapshot,
+      trailer,
+      inserted,
+      providerApi,
+      strategy: inserted ? "context-fallback" : "unsupported-no-anchor",
+      skippedReason: inserted ? undefined : "no_user_side_anchor",
+    }));
+
+    return result ? { messages: result } : undefined;
+  });
+
+  pi.on("before_provider_request", async (event: ProviderRequestEvent, ctx: ExtensionLikeContext) => {
+    const providerApi = getProviderApi(ctx);
+    const adapter = selectProviderAdapter(providerApi);
+    const snapshot = manager.snapshot();
+
+    if (!adapter) {
       if (snapshot.count > 0) {
         writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
           payload: event.payload,
           snapshot,
           trailer: null,
           inserted: false,
+          providerApi,
+          strategy: "provider-unsupported",
+          skippedReason: "unsupported_provider_api",
+        }));
+      }
+      return;
+    }
+
+    if (!isAdapterPayload(adapter, event.payload)) {
+      if (snapshot.count > 0) {
+        writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+          payload: event.payload,
+          snapshot,
+          trailer: null,
+          inserted: false,
+          providerApi,
+          strategy: "provider-adapter",
+          adapterName: adapter.name,
           skippedReason: "unsupported_payload_shape",
         }));
       }
@@ -82,19 +165,25 @@ export function registerReminderExtension(
           snapshot,
           trailer: null,
           inserted: false,
+          providerApi,
+          strategy: "provider-adapter-empty",
+          adapterName: adapter.name,
           skippedReason: "empty_trailer",
         }));
       }
       return;
     }
 
-    const result = appendTrailerToAnthropicPayload(event.payload, trailer);
+    const result = appendTrailerWithAdapter(adapter, event.payload, trailer);
     writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
       payload: event.payload,
       resultPayload: result,
       snapshot,
       trailer,
       inserted: result !== undefined,
+      providerApi,
+      strategy: "provider-adapter",
+      adapterName: adapter.name,
       skippedReason: result === undefined ? "append_failed" : undefined,
     }));
     return result;
@@ -107,25 +196,31 @@ export default function piReminders(pi: ExtensionAPI): void {
   registerReminderExtension(pi);
 }
 
-export function appendTrailerToAnthropicPayload(payload: unknown, trailer: string): unknown | undefined {
-  if (isAnthropicMessagesPayload(payload)) {
+export function appendTrailerWithAdapter(adapter: ProviderAdapter, payload: unknown, trailer: string): unknown | undefined {
+  if (!isAdapterPayload(adapter, payload)) return undefined;
+  const message = buildProviderTrailerMessage(trailer, adapter.contentType);
+
+  if (adapter.payloadShape === "messages") {
     return {
       ...payload,
-      messages: [
-        ...payload.messages,
-        buildTrailerMessage(trailer),
-      ],
+      messages: [...payload.messages, message],
     };
   }
 
-  if (isPiProviderInputPayload(payload)) {
-    return {
-      ...payload,
-      input: [
-        ...payload.input,
-        buildTrailerMessage(trailer),
-      ],
-    };
+  return {
+    ...payload,
+    input: [...payload.input, message],
+  };
+}
+
+export function appendTrailerToContextMessages(messages: unknown, trailer: string): unknown[] | undefined {
+  if (!Array.isArray(messages)) return undefined;
+
+  const clonedMessages = messages.map(cloneMessage);
+  for (let index = clonedMessages.length - 1; index >= 0; index--) {
+    const message = clonedMessages[index];
+    if (!isUserSideReminderAnchor(message)) continue;
+    if (appendTrailerToMessage(message, trailer)) return clonedMessages;
   }
 
   return undefined;
@@ -139,28 +234,61 @@ function handleListRequest(manager: ReminderManager, request: ReminderListReques
   }
 }
 
-function buildTrailerMessage(trailer: string): { role: "user"; content: Array<{ type: "text"; text: string }> } {
+function selectProviderAdapter(providerApi: string | undefined): ProviderAdapter | undefined {
+  if (!providerApi) return undefined;
+  return PROVIDER_ADAPTERS.find((adapter) => adapter.providerApis.has(providerApi));
+}
+
+function getProviderApi(ctx: ExtensionLikeContext | undefined): string | undefined {
+  return typeof ctx?.model?.api === "string" ? ctx.model.api : undefined;
+}
+
+function buildProviderTrailerMessage(
+  trailer: string,
+  contentType: "text" | "input_text",
+): { role: "user"; content: Array<{ type: "text" | "input_text"; text: string }> } {
   return {
     role: "user",
     content: [
       {
-        type: "text",
+        type: contentType,
         text: trailer,
       },
     ],
   };
 }
 
-function isSupportedProviderPayload(value: unknown): boolean {
-  return isAnthropicMessagesPayload(value) || isPiProviderInputPayload(value);
+function appendTrailerToMessage(message: any, trailer: string): boolean {
+  if (!message) return false;
+  const reminderText = `\n\n${trailer}`;
+
+  if (typeof message.content === "string") {
+    message.content = `${message.content}${reminderText}`;
+    return true;
+  }
+
+  if (!Array.isArray(message.content)) return false;
+  message.content = [...message.content, { type: "text", text: reminderText }];
+  return true;
 }
 
-function isAnthropicMessagesPayload(value: unknown): value is Record<string, any> & { messages: unknown[] } {
-  return isRecord(value) && Array.isArray(value.messages);
+function isUserSideReminderAnchor(message: any): boolean {
+  return message?.role === "user" || message?.role === "toolResult" || message?.role === "bashExecution";
 }
 
-function isPiProviderInputPayload(value: unknown): value is Record<string, any> & { input: unknown[] } {
-  return isRecord(value) && Array.isArray(value.input);
+function cloneMessage(message: any): any {
+  if (!isRecord(message)) return message;
+  const clone = { ...message };
+  if (Array.isArray(clone.content)) {
+    clone.content = clone.content.map((part: any) => (isRecord(part) ? { ...part } : part));
+  }
+  return clone;
+}
+
+function isAdapterPayload(adapter: ProviderAdapter, value: unknown): value is Record<string, any> & { messages: unknown[]; input: unknown[] } {
+  if (!isRecord(value)) return false;
+  if (adapter.payloadShape === "messages") return Array.isArray(value.messages);
+  return Array.isArray(value.input);
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

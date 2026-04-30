@@ -35,14 +35,19 @@ class MockPi {
     this.hooks.set(event, handlers);
   }
 
-  async trigger(event: string, payload?: any): Promise<unknown[]> {
+  async trigger(event: string, payload?: any, ctx?: any): Promise<unknown[]> {
     const results: unknown[] = [];
     for (const handler of this.hooks.get(event) ?? []) {
-      results.push(await handler(payload));
+      results.push(await handler(payload, ctx));
     }
     return results;
   }
 }
+
+const anthropicCtx = { model: { api: "anthropic-messages" } };
+const openAiCtx = { model: { api: "openai-responses" } };
+const codexCtx = { model: { api: "openai-codex-responses" } };
+const unsupportedCtx = { model: { api: "google-generative-ai" } };
 
 describe("pi-reminders extension integration", () => {
   test("wires reminder events to the manager", async () => {
@@ -84,7 +89,7 @@ describe("pi-reminders extension integration", () => {
     expect(snapshot?.count).toBe(0);
   });
 
-  test("appends a terminal Anthropic user message without mutating the original payload", async () => {
+  test("anthropic adapter appends text blocks without mutating the original payload", async () => {
     const pi = new MockPi();
     registerReminderExtension(pi as any);
 
@@ -109,8 +114,10 @@ describe("pi-reminders extension integration", () => {
     ];
     const payload = { model: "claude", messages: originalMessages };
 
-    const [result] = await pi.trigger("before_provider_request", { payload });
+    const [contextResult] = await pi.trigger("context", { messages: originalMessages }, anthropicCtx);
+    const [result] = await pi.trigger("before_provider_request", { payload }, anthropicCtx);
 
+    expect(contextResult).toBeUndefined();
     expect(result).toEqual({
       model: "claude",
       messages: [
@@ -123,10 +130,9 @@ describe("pi-reminders extension integration", () => {
     });
     expect(payload.messages).toBe(originalMessages);
     expect(payload.messages).toHaveLength(1);
-    expect(payload.messages[0].content[0].text).toBe("hello");
   });
 
-  test("appends to live Pi provider input arrays without mutating the original payload", async () => {
+  test("openai responses adapter appends input_text blocks", async () => {
     const pi = new MockPi();
     registerReminderExtension(pi as any);
 
@@ -140,26 +146,22 @@ describe("pi-reminders extension integration", () => {
     const originalInput = [
       {
         role: "user",
-        content: [
-          {
-            type: "text",
-            text: "hello",
-            cache_control: { type: "ephemeral" },
-          },
-        ],
+        content: [{ type: "input_text", text: "hello" }],
       },
     ];
-    const payload = { model: "claude", input: originalInput };
+    const payload = { model: "gpt", input: originalInput };
 
-    const [result] = await pi.trigger("before_provider_request", { payload });
+    const [contextResult] = await pi.trigger("context", { messages: originalInput }, openAiCtx);
+    const [result] = await pi.trigger("before_provider_request", { payload }, openAiCtx);
 
+    expect(contextResult).toBeUndefined();
     expect(result).toEqual({
-      model: "claude",
+      model: "gpt",
       input: [
         originalInput[0],
         {
           role: "user",
-          content: [{ type: "text", text: "<reminders>\nTasks: 2 ready tasks\n</reminders>" }],
+          content: [{ type: "input_text", text: "<reminders>\nTasks: 2 ready tasks\n</reminders>" }],
         },
       ],
     });
@@ -167,7 +169,117 @@ describe("pi-reminders extension integration", () => {
     expect(payload.input).toHaveLength(1);
   });
 
-  test("does not add cache_control in or after the reminder trailer", async () => {
+  test("openai codex responses adapter appends input_text blocks", async () => {
+    const pi = new MockPi();
+    registerReminderExtension(pi as any);
+
+    pi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "pi-dag-tasks",
+      id: "state",
+      text: "2 ready tasks",
+      ttl: "persistent",
+    });
+
+    const [result] = await pi.trigger(
+      "before_provider_request",
+      { payload: { input: [] } },
+      codexCtx,
+    );
+
+    expect((result as any).input.at(-1).content[0].type).toBe("input_text");
+  });
+
+  test("unsupported providers use context fallback without mutating messages", async () => {
+    const pi = new MockPi();
+    registerReminderExtension(pi as any);
+
+    pi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "pi-dag-tasks",
+      id: "state",
+      text: "2 ready tasks",
+      ttl: "persistent",
+    });
+
+    const messages = [
+      { role: "assistant", content: [{ type: "text", text: "working" }] },
+      { role: "toolResult", content: [{ type: "text", text: "done" }] },
+    ];
+
+    const [result] = await pi.trigger("context", { messages }, unsupportedCtx);
+    const [providerResult] = await pi.trigger("before_provider_request", { payload: { input: [] } }, unsupportedCtx);
+
+    expect(providerResult).toBeUndefined();
+    expect((result as any).messages).toHaveLength(2);
+    expect((result as any).messages[1].content.at(-1)).toEqual({
+      type: "text",
+      text: "\n\n<reminders>\nTasks: 2 ready tasks\n</reminders>",
+    });
+    expect(messages[1].content).toEqual([{ type: "text", text: "done" }]);
+  });
+
+  test("unsupported context fallback does not synthesize a message when there is no anchor", async () => {
+    const pi = new MockPi();
+    registerReminderExtension(pi as any);
+
+    pi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "pi-dag-tasks",
+      id: "state",
+      text: "2 ready tasks",
+      ttl: "persistent",
+    });
+
+    const [result] = await pi.trigger(
+      "context",
+      { messages: [{ role: "assistant", content: [{ type: "text", text: "working" }] }] },
+      unsupportedCtx,
+    );
+
+    expect(result).toBeUndefined();
+  });
+
+  test("request TTL reminders expire on the correct injection path", async () => {
+    const supportedPi = new MockPi();
+    registerReminderExtension(supportedPi as any);
+    supportedPi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "dcp",
+      id: "one-shot",
+      text: "compress now",
+      ttl: "request",
+    });
+
+    const [supportedContext] = await supportedPi.trigger("context", { messages: [] }, openAiCtx);
+    const [firstProvider] = await supportedPi.trigger("before_provider_request", { payload: { input: [] } }, openAiCtx);
+    const [secondProvider] = await supportedPi.trigger("before_provider_request", { payload: { input: [] } }, openAiCtx);
+
+    expect(supportedContext).toBeUndefined();
+    expect((firstProvider as any).input.at(-1).content[0].text).toBe("<reminders>\nDCP: compress now\n</reminders>");
+    expect(secondProvider).toBeUndefined();
+
+    const fallbackPi = new MockPi();
+    registerReminderExtension(fallbackPi as any);
+    fallbackPi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "dcp",
+      id: "one-shot",
+      text: "compress now",
+      ttl: "request",
+    });
+
+    const [firstContext] = await fallbackPi.trigger(
+      "context",
+      { messages: [{ role: "user", content: "hello" }] },
+      unsupportedCtx,
+    );
+    const [secondContext] = await fallbackPi.trigger(
+      "context",
+      { messages: [{ role: "user", content: "hello" }] },
+      unsupportedCtx,
+    );
+
+    expect((firstContext as any).messages[0].content).toContain("<reminders>");
+    expect(secondContext).toBeUndefined();
+  });
+
+  test("does not add cache_control in or after provider-adapter trailers", async () => {
     const pi = new MockPi();
     registerReminderExtension(pi as any);
 
@@ -187,32 +299,12 @@ describe("pi-reminders extension integration", () => {
           },
         ],
       },
-    });
+    }, anthropicCtx);
 
     const messages = (result as any).messages;
     const trailerMessage = messages.at(-1);
     expect(JSON.stringify(trailerMessage)).toContain("<reminders>");
     expect(JSON.stringify(trailerMessage)).not.toContain("cache_control");
-  });
-
-  test("request TTL reminders expire after provider render attempt", async () => {
-    const pi = new MockPi();
-    registerReminderExtension(pi as any);
-
-    pi.events.emit(REMINDER_UPSERT_EVENT, {
-      source: "dcp",
-      id: "one-shot",
-      text: "compress now",
-      ttl: "request",
-    });
-
-    const [unsupported] = await pi.trigger("before_provider_request", { payload: { body: [] } });
-    const [first] = await pi.trigger("before_provider_request", { payload: { input: [] } });
-    const [second] = await pi.trigger("before_provider_request", { payload: { input: [] } });
-
-    expect(unsupported).toBeUndefined();
-    expect((first as any).input.at(-1).content[0].text).toBe("<reminders>\nDCP: compress now\n</reminders>");
-    expect(second).toBeUndefined();
   });
 
   test("session and turn hooks clear matching TTLs", async () => {

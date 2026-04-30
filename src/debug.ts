@@ -8,12 +8,15 @@ import type { ReminderSnapshot } from "./types.js";
 const DEBUG_LOG_PATH = join(homedir(), ".pi", "log", "reminders.jsonl");
 
 export interface ReminderCacheDiagnosticsInput {
-  payload: unknown;
+  payload?: unknown;
   resultPayload?: unknown;
   snapshot: ReminderSnapshot;
   trailer: string | null;
   inserted: boolean;
   skippedReason?: string;
+  providerApi?: string;
+  strategy?: string;
+  adapterName?: string;
 }
 
 export interface ReminderCacheDiagnostics {
@@ -21,6 +24,9 @@ export interface ReminderCacheDiagnostics {
   timestamp: string;
   inserted: boolean;
   skippedReason?: string;
+  providerApi?: string;
+  strategy?: string;
+  adapterName?: string;
   payloadShape: "messages" | "input" | "unsupported";
   messagesBefore: number | null;
   messagesAfter: number | null;
@@ -53,6 +59,9 @@ export function buildReminderCacheDiagnostics(input: ReminderCacheDiagnosticsInp
     timestamp: new Date().toISOString(),
     inserted: input.inserted,
     skippedReason: input.skippedReason,
+    providerApi: input.providerApi,
+    strategy: input.strategy,
+    adapterName: input.adapterName,
     payloadShape: before.shape,
     messagesBefore: messagesBefore?.length ?? null,
     messagesAfter: messagesAfter?.length ?? null,

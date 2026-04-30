@@ -287,16 +287,24 @@ Expected hooks/events to inspect during implementation:
 - `pi.on("turn_start", ...)` for turn TTL expiration
 - the provider-request hook used by Pi extensions to adjust model-facing payloads, preferably after stable provider cache breakpoints are known
 
-The required v1 injection boundary is provider-request time, after stable cache breakpoints and before the request is sent. If Pi only exposes a `context` hook for message mutation, that path is not cache-safe enough for v1 unless implementation can prove and test that no later layer places cache markers in or after the trailer. Any fallback must still append a fresh terminal reminder message/trailer only for the current render and must never mutate existing message objects or saved transcript state.
+The preferred v1 injection boundary is provider-request time, after stable cache breakpoints and before the request is sent. Because this hook exposes provider-specific wire payloads, `pi-reminders` must use explicit provider adapters selected by `ctx.model?.api`; it must not infer safety from generic shapes such as `{ input: [...] }` alone.
+
+Supported provider adapters:
+
+- `anthropic-messages`: append a terminal user trailer to `{ messages: [...] }` using `{ type: "text", text }` content blocks.
+- `openai-responses`, `azure-openai-responses`, `openai-codex-responses`: append a terminal user trailer to `{ input: [...] }` using `{ type: "input_text", text }` content blocks.
+
+Unsupported providers must not mutate provider payloads. Instead, they may use a legacy `context` fallback: render the compact trailer for the current request and append it to the latest existing user-side message (`user`, `toolResult`, or `bashExecution`) without mutating `event.messages`. If no suitable anchor exists, the fallback returns unchanged/undefined and does not synthesize a new message.
 
 Initial implementation scope:
 
 - event constants and shared TypeScript types
 - in-memory reminder manager
 - compact deterministic renderer
-- provider-request trailer injection for Anthropic-shaped payloads
+- provider-request trailer injection via explicit Anthropic/OpenAI Responses adapters
+- legacy context fallback for unsupported providers
 - `reminder:list` debug event
-- tests for cache invariants and rendering stability
+- tests for cache invariants, provider adapter selection, fallback behavior, and rendering stability
 
 Deferred until after v1:
 
