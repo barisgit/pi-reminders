@@ -9,6 +9,11 @@
     "reminders",
     "prompt-cache"
   ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
   "files": [
     "src/**/*.ts",
     "README.md",
