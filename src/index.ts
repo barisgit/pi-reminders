@@ -1,4 +1,8 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import {
+  buildReminderCacheDiagnostics,
+  writeReminderCacheDiagnostics,
+} from "./debug.js";
 import { ReminderManager } from "./manager.js";
 import {
   REMINDER_CLEAR_SOURCE_EVENT,
@@ -55,12 +59,45 @@ export function registerReminderExtension(
   });
 
   pi.on("before_provider_request", async (event: ProviderRequestEvent) => {
-    if (!isAnthropicMessagesPayload(event.payload)) return;
+    const snapshot = manager.snapshot();
+
+    if (!isAnthropicMessagesPayload(event.payload)) {
+      if (snapshot.count > 0) {
+        writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+          payload: event.payload,
+          snapshot,
+          trailer: null,
+          inserted: false,
+          skippedReason: "unsupported_payload_shape",
+        }));
+      }
+      return;
+    }
 
     const trailer = manager.renderForRequest();
-    if (!trailer) return;
+    if (!trailer) {
+      if (snapshot.count > 0) {
+        writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+          payload: event.payload,
+          snapshot,
+          trailer: null,
+          inserted: false,
+          skippedReason: "empty_trailer",
+        }));
+      }
+      return;
+    }
 
-    return appendTrailerToAnthropicPayload(event.payload, trailer);
+    const result = appendTrailerToAnthropicPayload(event.payload, trailer);
+    writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
+      payload: event.payload,
+      resultPayload: result,
+      snapshot,
+      trailer,
+      inserted: result !== undefined,
+      skippedReason: result === undefined ? "append_failed" : undefined,
+    }));
+    return result;
   });
 
   return manager;
