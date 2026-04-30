@@ -126,6 +126,47 @@ describe("pi-reminders extension integration", () => {
     expect(payload.messages[0].content[0].text).toBe("hello");
   });
 
+  test("appends to live Pi provider input arrays without mutating the original payload", async () => {
+    const pi = new MockPi();
+    registerReminderExtension(pi as any);
+
+    pi.events.emit(REMINDER_UPSERT_EVENT, {
+      source: "pi-dag-tasks",
+      id: "state",
+      text: "2 ready tasks",
+      ttl: "persistent",
+    });
+
+    const originalInput = [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "hello",
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+      },
+    ];
+    const payload = { model: "claude", input: originalInput };
+
+    const [result] = await pi.trigger("before_provider_request", { payload });
+
+    expect(result).toEqual({
+      model: "claude",
+      input: [
+        originalInput[0],
+        {
+          role: "user",
+          content: [{ type: "text", text: "<reminders>\nTasks: 2 ready tasks\n</reminders>" }],
+        },
+      ],
+    });
+    expect(payload.input).toBe(originalInput);
+    expect(payload.input).toHaveLength(1);
+  });
+
   test("does not add cache_control in or after the reminder trailer", async () => {
     const pi = new MockPi();
     registerReminderExtension(pi as any);
@@ -165,12 +206,12 @@ describe("pi-reminders extension integration", () => {
       ttl: "request",
     });
 
-    const [unsupported] = await pi.trigger("before_provider_request", { payload: { input: [] } });
-    const [first] = await pi.trigger("before_provider_request", { payload: { messages: [] } });
-    const [second] = await pi.trigger("before_provider_request", { payload: { messages: [] } });
+    const [unsupported] = await pi.trigger("before_provider_request", { payload: { body: [] } });
+    const [first] = await pi.trigger("before_provider_request", { payload: { input: [] } });
+    const [second] = await pi.trigger("before_provider_request", { payload: { input: [] } });
 
     expect(unsupported).toBeUndefined();
-    expect((first as any).messages.at(-1).content[0].text).toBe("<reminders>\nDCP: compress now\n</reminders>");
+    expect((first as any).input.at(-1).content[0].text).toBe("<reminders>\nDCP: compress now\n</reminders>");
     expect(second).toBeUndefined();
   });
 

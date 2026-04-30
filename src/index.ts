@@ -61,7 +61,7 @@ export function registerReminderExtension(
   pi.on("before_provider_request", async (event: ProviderRequestEvent) => {
     const snapshot = manager.snapshot();
 
-    if (!isAnthropicMessagesPayload(event.payload)) {
+    if (!isSupportedProviderPayload(event.payload)) {
       if (snapshot.count > 0) {
         writeReminderCacheDiagnostics(buildReminderCacheDiagnostics({
           payload: event.payload,
@@ -108,23 +108,27 @@ export default function piReminders(pi: ExtensionAPI): void {
 }
 
 export function appendTrailerToAnthropicPayload(payload: unknown, trailer: string): unknown | undefined {
-  if (!isAnthropicMessagesPayload(payload)) return undefined;
+  if (isAnthropicMessagesPayload(payload)) {
+    return {
+      ...payload,
+      messages: [
+        ...payload.messages,
+        buildTrailerMessage(trailer),
+      ],
+    };
+  }
 
-  return {
-    ...payload,
-    messages: [
-      ...payload.messages,
-      {
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: trailer,
-          },
-        ],
-      },
-    ],
-  };
+  if (isPiProviderInputPayload(payload)) {
+    return {
+      ...payload,
+      input: [
+        ...payload.input,
+        buildTrailerMessage(trailer),
+      ],
+    };
+  }
+
+  return undefined;
 }
 
 function handleListRequest(manager: ReminderManager, request: ReminderListRequest): void {
@@ -135,8 +139,28 @@ function handleListRequest(manager: ReminderManager, request: ReminderListReques
   }
 }
 
+function buildTrailerMessage(trailer: string): { role: "user"; content: Array<{ type: "text"; text: string }> } {
+  return {
+    role: "user",
+    content: [
+      {
+        type: "text",
+        text: trailer,
+      },
+    ],
+  };
+}
+
+function isSupportedProviderPayload(value: unknown): boolean {
+  return isAnthropicMessagesPayload(value) || isPiProviderInputPayload(value);
+}
+
 function isAnthropicMessagesPayload(value: unknown): value is Record<string, any> & { messages: unknown[] } {
   return isRecord(value) && Array.isArray(value.messages);
+}
+
+function isPiProviderInputPayload(value: unknown): value is Record<string, any> & { input: unknown[] } {
+  return isRecord(value) && Array.isArray(value.input);
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

@@ -21,6 +21,7 @@ export interface ReminderCacheDiagnostics {
   timestamp: string;
   inserted: boolean;
   skippedReason?: string;
+  payloadShape: "messages" | "input" | "unsupported";
   messagesBefore: number | null;
   messagesAfter: number | null;
   activeReminderCount: number;
@@ -36,11 +37,14 @@ export interface ReminderCacheDiagnostics {
 }
 
 export function buildReminderCacheDiagnostics(input: ReminderCacheDiagnosticsInput): ReminderCacheDiagnostics {
-  const messagesBefore = getMessages(input.payload);
-  const messagesAfter = getMessages(input.resultPayload);
+  const before = getProviderMessages(input.payload);
+  const after = getProviderMessages(input.resultPayload);
+  const messagesBefore = before.messages;
+  const messagesAfter = after.messages;
   const trailerMessage = input.inserted && messagesAfter ? messagesAfter[messagesAfter.length - 1] : undefined;
-  const cacheControlBeforePaths = findCacheControlPaths(messagesBefore ?? input.payload);
-  const cacheControlInOrAfterTrailerPaths = trailerMessage ? findCacheControlPaths(trailerMessage, "messages[-1]") : [];
+  const trailerPath = after.shape === "input" ? "input[-1]" : "messages[-1]";
+  const cacheControlBeforePaths = findCacheControlPaths(messagesBefore ?? input.payload, before.path);
+  const cacheControlInOrAfterTrailerPaths = trailerMessage ? findCacheControlPaths(trailerMessage, trailerPath) : [];
   const sources = uniqueSorted(input.snapshot.reminders.map((reminder) => reminder.source));
   const labels = uniqueSorted(input.snapshot.reminders.map((reminder) => deriveLabel(reminder.source, reminder.label)));
 
@@ -49,6 +53,7 @@ export function buildReminderCacheDiagnostics(input: ReminderCacheDiagnosticsInp
     timestamp: new Date().toISOString(),
     inserted: input.inserted,
     skippedReason: input.skippedReason,
+    payloadShape: before.shape,
     messagesBefore: messagesBefore?.length ?? null,
     messagesAfter: messagesAfter?.length ?? null,
     activeReminderCount: input.snapshot.count,
@@ -74,9 +79,15 @@ export function writeReminderCacheDiagnostics(diagnostics: ReminderCacheDiagnost
   }
 }
 
-function getMessages(payload: unknown): unknown[] | null {
-  if (!isRecord(payload)) return null;
-  return Array.isArray(payload.messages) ? payload.messages : null;
+function getProviderMessages(payload: unknown): {
+  shape: "messages" | "input" | "unsupported";
+  path: "messages" | "input";
+  messages: unknown[] | null;
+} {
+  if (!isRecord(payload)) return { shape: "unsupported", path: "messages", messages: null };
+  if (Array.isArray(payload.messages)) return { shape: "messages", path: "messages", messages: payload.messages };
+  if (Array.isArray(payload.input)) return { shape: "input", path: "input", messages: payload.input };
+  return { shape: "unsupported", path: "messages", messages: null };
 }
 
 function findCacheControlPaths(value: unknown, prefix = "messages"): string[] {

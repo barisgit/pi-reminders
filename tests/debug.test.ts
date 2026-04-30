@@ -57,6 +57,7 @@ describe("reminder cache diagnostics", () => {
     });
 
     expect(diagnostics.inserted).toBe(true);
+    expect(diagnostics.payloadShape).toBe("messages");
     expect(diagnostics.messagesBefore).toBe(1);
     expect(diagnostics.messagesAfter).toBe(2);
     expect(diagnostics.activeReminderCount).toBe(2);
@@ -72,9 +73,42 @@ describe("reminder cache diagnostics", () => {
     expect(JSON.stringify(diagnostics)).not.toContain("compress older ranges");
   });
 
+  test("records live Pi input-array payload shape", () => {
+    const payload = {
+      input: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "stable", cache_control: { type: "ephemeral" } }],
+        },
+      ],
+    };
+    const trailer = "<reminders>\nTasks: 2 ready tasks\n</reminders>";
+    const resultPayload = {
+      ...payload,
+      input: [
+        ...payload.input,
+        { role: "user", content: [{ type: "text", text: trailer }] },
+      ],
+    };
+
+    const diagnostics = buildReminderCacheDiagnostics({
+      payload,
+      resultPayload,
+      snapshot,
+      trailer,
+      inserted: true,
+    });
+
+    expect(diagnostics.payloadShape).toBe("input");
+    expect(diagnostics.messagesBefore).toBe(1);
+    expect(diagnostics.messagesAfter).toBe(2);
+    expect(diagnostics.cacheControlBeforePaths).toEqual(["input[0].content[0].cache_control"]);
+    expect(diagnostics.cacheControlInOrAfterTrailerPaths).toEqual([]);
+  });
+
   test("records unsupported payload skip reason without message counts", () => {
     const diagnostics = buildReminderCacheDiagnostics({
-      payload: { input: [] },
+      payload: { body: [] },
       snapshot,
       trailer: null,
       inserted: false,
@@ -83,6 +117,7 @@ describe("reminder cache diagnostics", () => {
 
     expect(diagnostics.inserted).toBe(false);
     expect(diagnostics.skippedReason).toBe("unsupported_payload_shape");
+    expect(diagnostics.payloadShape).toBe("unsupported");
     expect(diagnostics.messagesBefore).toBeNull();
     expect(diagnostics.messagesAfter).toBeNull();
     expect(diagnostics.trailerHash).toBeNull();
