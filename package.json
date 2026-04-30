@@ -1,0 +1,30 @@
+{
+  "name": "pi-reminders",
+  "version": "0.1.0",
+  "description": "Cache-aware volatile reminder trailer extension for Pi",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "reminders",
+    "prompt-cache"
+  ],
+  "files": [
+    "src/**/*.ts",
+    "README.md",
+    "SPEC.md"
+  ],
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@mariozechner/pi-coding-agent": "^0.65.0",
+    "@types/bun": "^1.3.13",
+    "typescript": "^6.0.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "ci": "bun run typecheck && bun test"
+  }
+}
