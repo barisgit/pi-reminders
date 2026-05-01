@@ -79,10 +79,14 @@ export function buildReminderCacheDiagnostics(input: ReminderCacheDiagnosticsInp
 }
 
 export function writeReminderCacheDiagnostics(diagnostics: ReminderCacheDiagnostics): void {
+  writeReminderDiagnostic(diagnostics);
+}
+
+export function writeReminderDiagnostic(record: Record<string, unknown>): void {
   try {
     const path = process.env.PI_REMINDERS_DEBUG_LOG || DEBUG_LOG_PATH;
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, `${JSON.stringify(diagnostics)}\n`, "utf8");
+    appendFileSync(path, `${JSON.stringify({ timestamp: new Date().toISOString(), ...record })}\n`, "utf8");
   } catch {
     // Debug logging is best-effort and must not affect provider requests.
   }

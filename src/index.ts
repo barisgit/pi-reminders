@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import {
   buildReminderCacheDiagnostics,
   writeReminderCacheDiagnostics,
+  writeReminderDiagnostic,
 } from "./debug.js";
 import { ReminderManager } from "./manager.js";
 import {
@@ -23,6 +24,10 @@ interface ProviderRequestEvent {
 
 interface ExtensionLikeContext {
   model?: { api?: string; provider?: string };
+  sessionManager?: {
+    getSessionId?: () => string;
+    getCwd?: () => string;
+  };
 }
 
 type PayloadShape = "messages" | "input";
@@ -57,6 +62,10 @@ export function registerReminderExtension(
 ): ReminderManager {
   const eventBus = pi.events as any;
 
+  writeReminderDiagnostic({
+    event: "reminder_extension_init",
+  });
+
   eventBus.on(REMINDER_UPSERT_EVENT, (payload: unknown) => {
     if (isRecord(payload)) manager.upsert(payload as ReminderIntent);
   });
@@ -75,8 +84,14 @@ export function registerReminderExtension(
     }
   });
 
-  pi.on("session_start", () => {
+  pi.on("session_start", (_event, ctx: ExtensionLikeContext) => {
     manager.clearSession();
+    writeReminderDiagnostic({
+      event: "reminder_session_start",
+      sessionId: getSessionId(ctx),
+      cwd: getCwd(ctx),
+      providerApi: getProviderApi(ctx),
+    });
   });
 
   pi.on("session_shutdown", () => {
@@ -125,6 +140,18 @@ export function registerReminderExtension(
     const providerApi = getProviderApi(ctx);
     const adapter = selectProviderAdapter(providerApi);
     const snapshot = manager.snapshot();
+
+    writeReminderDiagnostic({
+      event: "reminder_provider_hook",
+      providerApi,
+      provider: getProvider(ctx),
+      sessionId: getSessionId(ctx),
+      cwd: getCwd(ctx),
+      payloadShape: detectPayloadShape(event.payload),
+      activeReminderCount: snapshot.count,
+      hasAdapter: adapter !== undefined,
+      adapterName: adapter?.name,
+    });
 
     if (!adapter) {
       if (snapshot.count > 0) {
@@ -241,6 +268,33 @@ function selectProviderAdapter(providerApi: string | undefined): ProviderAdapter
 
 function getProviderApi(ctx: ExtensionLikeContext | undefined): string | undefined {
   return typeof ctx?.model?.api === "string" ? ctx.model.api : undefined;
+}
+
+function getProvider(ctx: ExtensionLikeContext | undefined): string | undefined {
+  return typeof ctx?.model?.provider === "string" ? ctx.model.provider : undefined;
+}
+
+function getSessionId(ctx: ExtensionLikeContext | undefined): string | undefined {
+  try {
+    return ctx?.sessionManager?.getSessionId?.();
+  } catch {
+    return undefined;
+  }
+}
+
+function getCwd(ctx: ExtensionLikeContext | undefined): string | undefined {
+  try {
+    return ctx?.sessionManager?.getCwd?.();
+  } catch {
+    return undefined;
+  }
+}
+
+function detectPayloadShape(payload: unknown): PayloadShape | "unsupported" {
+  if (!isRecord(payload)) return "unsupported";
+  if (Array.isArray(payload.messages)) return "messages";
+  if (Array.isArray(payload.input)) return "input";
+  return "unsupported";
 }
 
 function buildProviderTrailerMessage(
