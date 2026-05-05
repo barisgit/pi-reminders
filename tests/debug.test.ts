@@ -12,6 +12,7 @@ const snapshot: ReminderSnapshot = {
       label: "Tasks",
       text: "2 ready tasks",
       priority: 20,
+      display: true,
       ttl: "persistent",
       createdAt: 1,
       updatedAt: 1,
@@ -22,7 +23,8 @@ const snapshot: ReminderSnapshot = {
       label: "DCP",
       text: "compress older ranges",
       priority: 10,
-      ttl: "request",
+      display: true,
+      ttl: "once",
       createdAt: 2,
       updatedAt: 2,
     },
@@ -39,7 +41,7 @@ describe("reminder cache diagnostics", () => {
         },
       ],
     };
-    const trailer = "<reminders>\nTasks: 2 ready tasks\nDCP: compress older ranges\n</reminders>";
+    const trailer = "<system-reminder>\nTasks: 2 ready tasks\nDCP: compress older ranges\n</system-reminder>";
     const resultPayload = {
       ...payload,
       messages: [
@@ -82,7 +84,7 @@ describe("reminder cache diagnostics", () => {
         },
       ],
     };
-    const trailer = "<reminders>\nTasks: 2 ready tasks\n</reminders>";
+    const trailer = "<system-reminder>\nTasks: 2 ready tasks\n</system-reminder>";
     const resultPayload = {
       ...payload,
       input: [

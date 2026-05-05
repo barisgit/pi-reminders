@@ -12,7 +12,13 @@ describe("ReminderManager", () => {
 
     const snapshot = manager.snapshot();
     expect(snapshot.count).toBe(1);
-    expect(snapshot.reminders[0]).toMatchObject({ source: "dcp", id: "nudge", text: "second", priority: 2 });
+    expect(snapshot.reminders[0]).toMatchObject({
+      source: "dcp",
+      id: "nudge",
+      text: "second",
+      priority: 2,
+      ttl: "once",
+    });
     expect(snapshot.reminders[0].createdAt).toBe(100);
     expect(snapshot.reminders[0].updatedAt).toBe(101);
   });
@@ -41,22 +47,60 @@ describe("ReminderManager", () => {
     expect(manager.snapshot().reminders.map((r) => `${r.source}:${r.id}`)).toEqual(["pi-dag-tasks:a"]);
   });
 
-  test("request TTL expires after render attempt", () => {
+  test("once reminders announce once then delete", () => {
     const manager = new ReminderManager();
-    manager.upsert({ source: "dcp", id: "request", text: "one-shot", ttl: "request" });
-    manager.upsert({ source: "dcp", id: "persistent", text: "keep", ttl: "persistent" });
+    manager.upsert({ source: "dcp", id: "one-shot", text: "compress now" });
+    manager.upsert({ source: "pi-dag-tasks", id: "state", text: "tasks", ttl: "persistent" });
 
-    expect(manager.renderForRequest()).toBe("<reminders>\nDCP: keep; one-shot\n</reminders>");
-    expect(manager.snapshot().reminders.map((r) => r.id)).toEqual(["persistent"]);
+    expect(manager.collectDueAnnouncement()?.text).toBe(
+      "<system-reminder>\nDCP: compress now\nTasks: tasks\n</system-reminder>"
+    );
+    expect(manager.snapshot().reminders.map((r) => r.id)).toEqual(["state"]);
+    expect(manager.collectDueAnnouncement()).toBeNull();
   });
 
-  test("turn TTL expires on turn boundary", () => {
+  test("session and persistent reminders announce on create and change only", () => {
     const manager = new ReminderManager();
-    manager.upsert({ source: "dcp", id: "turn", text: "this turn", ttl: "turn" });
-    manager.upsert({ source: "dcp", id: "session", text: "this session", ttl: "session" });
+    manager.upsert({ source: "dcp", id: "session", text: "first", ttl: "session" });
+    manager.upsert({ source: "tasks", id: "state", text: "ready", ttl: "persistent" });
 
-    expect(manager.expireTurn()).toBe(1);
-    expect(manager.snapshot().reminders.map((r) => r.id)).toEqual(["session"]);
+    expect(manager.collectDueAnnouncement()?.text).toBe(
+      "<system-reminder>\nDCP: first\nTasks: ready\n</system-reminder>"
+    );
+    expect(manager.collectDueAnnouncement()).toBeNull();
+
+    manager.upsert({ source: "dcp", id: "session", text: "second", ttl: "session" });
+    expect(manager.collectDueAnnouncement()?.text).toBe(
+      "<system-reminder>\nDCP: second\n</system-reminder>"
+    );
+    expect(manager.collectDueAnnouncement()).toBeNull();
+  });
+
+  test("persistent reminders can repeat after turn interval", () => {
+    const manager = new ReminderManager();
+    manager.upsert({ source: "tasks", id: "state", text: "ready", ttl: "persistent", repeatEveryTurns: 2 });
+
+    expect(manager.collectDueAnnouncement()?.text).toBe("<system-reminder>\nTasks: ready\n</system-reminder>");
+    manager.advanceTurn();
+    expect(manager.collectDueAnnouncement()).toBeNull();
+    manager.advanceTurn();
+    expect(manager.collectDueAnnouncement()?.text).toBe("<system-reminder>\nTasks: ready\n</system-reminder>");
+  });
+
+  test("announce-now forces one or all active reminders", () => {
+    const manager = new ReminderManager();
+    manager.upsert({ source: "dcp", id: "a", text: "A", ttl: "persistent" });
+    manager.upsert({ source: "tasks", id: "b", text: "B", ttl: "persistent" });
+    expect(manager.collectDueAnnouncement()).not.toBeNull();
+    expect(manager.collectDueAnnouncement()).toBeNull();
+
+    expect(manager.forceAnnounce({ source: "tasks", id: "b" })).toBe(1);
+    expect(manager.collectDueAnnouncement()?.text).toBe("<system-reminder>\nTasks: B\n</system-reminder>");
+
+    expect(manager.forceAnnounce()).toBe(2);
+    expect(manager.collectDueAnnouncement()?.text).toBe(
+      "<system-reminder>\nDCP: A\nTasks: B\n</system-reminder>"
+    );
   });
 
   test("session shutdown clears session and persistent reminders", () => {
@@ -77,18 +121,29 @@ describe("ReminderManager", () => {
 
     expect(manager.render()).toBe(
       [
-        "<reminders>",
+        "<system-reminder>",
         "DCP: first; second",
         "Subagents: subagent",
         "Tasks: tasks",
-        "</reminders>",
+        "</system-reminder>",
       ].join("\n")
     );
   });
 
+  test("hidden reminders stay model-visible but are omitted from display text", () => {
+    const manager = new ReminderManager();
+    manager.upsert({ source: "dcp", id: "hidden", text: "compress", display: false });
+    manager.upsert({ source: "tasks", id: "visible", text: "tasks", ttl: "persistent" });
+
+    expect(manager.collectDueAnnouncement()).toMatchObject({
+      text: "<system-reminder>\nDCP: compress\nTasks: tasks\n</system-reminder>",
+      displayText: "Tasks: tasks",
+    });
+  });
+
   test("snapshot clones records and filters by source", () => {
     const manager = new ReminderManager();
-    manager.upsert({ source: "dcp", id: "a", text: "A", ttl: "persistent", metadata: { nested: true } });
+    manager.upsert({ source: "dcp", id: "a", text: "A", ttl: "persistent", display: false, metadata: { nested: true } });
     manager.upsert({ source: "tasks", id: "b", text: "B", ttl: "persistent" });
 
     const snapshot = manager.snapshot("dcp");
@@ -96,7 +151,7 @@ describe("ReminderManager", () => {
     snapshot.reminders[0].text = "mutated";
     snapshot.reminders[0].metadata = { changed: true };
 
-    expect(manager.snapshot("dcp").reminders[0]).toMatchObject({ text: "A", metadata: { nested: true } });
+    expect(manager.snapshot("dcp").reminders[0]).toMatchObject({ text: "A", display: false, metadata: { nested: true } });
   });
 
   test("invalid source or id is rejected without changing state", () => {

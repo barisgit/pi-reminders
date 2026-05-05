@@ -16,8 +16,14 @@ interface ReminderGroup {
   reminders: RenderReminderInput[];
 }
 
-/** Render reminders into one compact volatile trailer. */
+/** Render reminders into one compact model-visible trailer. */
 export function renderReminderTrailer(reminders: readonly RenderReminderInput[]): string | null {
+  const body = renderReminderBody(reminders);
+  return body ? `<system-reminder>\n${body}\n</system-reminder>` : null;
+}
+
+/** Render reminders without wrapper tags for custom chat display. */
+export function renderReminderBody(reminders: readonly RenderReminderInput[]): string | null {
   const normalized = reminders
     .map((reminder) => ({
       ...reminder,
@@ -29,8 +35,7 @@ export function renderReminderTrailer(reminders: readonly RenderReminderInput[])
   if (normalized.length === 0) return null;
 
   const groups = buildGroups(normalized);
-  const lines = groups.map((group) => renderGroup(group));
-  return `<reminders>\n${lines.join("\n")}\n</reminders>`;
+  return groups.map((group) => renderGroup(group)).join("\n");
 }
 
 export function sanitizeText(text: string): string {

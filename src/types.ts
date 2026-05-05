@@ -2,8 +2,9 @@ export const REMINDER_UPSERT_EVENT = "reminder:upsert";
 export const REMINDER_REMOVE_EVENT = "reminder:remove";
 export const REMINDER_CLEAR_SOURCE_EVENT = "reminder:clear-source";
 export const REMINDER_LIST_EVENT = "reminder:list";
+export const REMINDER_ANNOUNCE_NOW_EVENT = "reminder:announce-now";
 
-export type ReminderTtl = "request" | "turn" | "persistent" | "session";
+export type ReminderTtl = "once" | "session" | "persistent";
 
 export interface ReminderIntent {
   /** Stable unique ID within the producer source. */
@@ -16,9 +17,13 @@ export interface ReminderIntent {
   label?: string;
   /** Higher values render earlier. Default: 0. */
   priority?: number;
-  /** Lifecycle policy. Default: "request". */
+  /** Whether this reminder should be shown in chat. Default: true. */
+  display?: boolean;
+  /** Lifecycle policy. Default: "once". */
   ttl?: ReminderTtl;
-  /** Optional structured metadata for debugging; never rendered in the normal trailer. */
+  /** Optional turn interval for repeating persistent reminders. */
+  repeatEveryTurns?: number;
+  /** Optional structured metadata for debugging; never rendered in the normal reminder. */
   metadata?: Record<string, unknown>;
 }
 
@@ -31,6 +36,11 @@ export interface ReminderClearSourceRequest {
   source: string;
 }
 
+export interface ReminderAnnounceNowRequest {
+  source?: string;
+  id?: string;
+}
+
 export interface ReminderListRequest {
   source?: string;
   resolve: (snapshot: ReminderSnapshot) => void;
@@ -39,6 +49,7 @@ export interface ReminderListRequest {
 
 export interface ReminderRecord extends ReminderIntent {
   priority: number;
+  display: boolean;
   ttl: ReminderTtl;
   createdAt: number;
   updatedAt: number;
@@ -55,4 +66,5 @@ export interface RenderReminderInput {
   text: string;
   label?: string;
   priority: number;
+  display?: boolean;
 }

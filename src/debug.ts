@@ -79,7 +79,7 @@ export function buildReminderCacheDiagnostics(input: ReminderCacheDiagnosticsInp
 }
 
 export function writeReminderCacheDiagnostics(diagnostics: ReminderCacheDiagnostics): void {
-  writeReminderDiagnostic(diagnostics);
+  writeReminderDiagnostic({ ...diagnostics });
 }
 
 export function writeReminderDiagnostic(record: Record<string, unknown>): void {
