@@ -141,6 +141,17 @@ describe("ReminderManager", () => {
     });
   });
 
+  test("debug display mode includes hidden reminders in display text", () => {
+    const manager = new ReminderManager();
+    manager.upsert({ source: "dcp", id: "hidden", text: "compress", display: false });
+    manager.upsert({ source: "tasks", id: "visible", text: "tasks", ttl: "persistent" });
+
+    expect(manager.collectDueAnnouncement({ showHiddenInDisplay: true })).toMatchObject({
+      text: "<system-reminder>\nDCP: compress\nTasks: tasks\n</system-reminder>",
+      displayText: "DCP: compress\nTasks: tasks",
+    });
+  });
+
   test("snapshot clones records and filters by source", () => {
     const manager = new ReminderManager();
     manager.upsert({ source: "dcp", id: "a", text: "A", ttl: "persistent", display: false, metadata: { nested: true } });

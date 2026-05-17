@@ -22,6 +22,7 @@ export interface ReminderAnnouncement {
   text: string;
   displayText: string | null;
   reminders: ReminderRecord[];
+  displayReminders: ReminderRecord[];
 }
 
 /** In-memory store for system reminder intents and announcement state. */
@@ -117,15 +118,17 @@ export class ReminderManager {
     return renderReminderTrailer(this.sortedRecords());
   }
 
-  collectDueAnnouncement(): ReminderAnnouncement | null {
+  collectDueAnnouncement(options: { showHiddenInDisplay?: boolean } = {}): ReminderAnnouncement | null {
     const due = this.sortedStoredRecords().filter((reminder) => this.isDue(reminder));
     const text = renderReminderTrailer(due);
     if (!text) return null;
 
-    const displayText = renderReminderBody(due.filter((reminder) => reminder.display));
+    const displayReminders = options.showHiddenInDisplay ? due : due.filter((reminder) => reminder.display);
+    const displayText = renderReminderBody(displayReminders);
     const announced = due.map(cloneRecord);
+    const displayed = displayReminders.map(cloneRecord);
     this.markAnnounced(due);
-    return { text, displayText, reminders: announced };
+    return { text, displayText, reminders: announced, displayReminders: displayed };
   }
 
   get size(): number {

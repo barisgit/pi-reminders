@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { registerReminderExtension } from "../src/index.js";
@@ -256,6 +259,90 @@ describe("pi-reminders extension integration", () => {
         },
       },
     });
+  });
+
+  test("debug mode shows hidden reminders in chat display", async () => {
+    const previous = process.env.PI_REMINDERS_DEBUG;
+    process.env.PI_REMINDERS_DEBUG = "true";
+    try {
+      const pi = new MockPi();
+      registerReminderExtension(pi as any);
+
+      pi.events.emit(REMINDER_UPSERT_EVENT, {
+        source: "dcp",
+        id: "hidden",
+        text: "compress silently",
+        display: false,
+      });
+      pi.events.emit(REMINDER_UPSERT_EVENT, {
+        source: "pi-dag-tasks",
+        id: "state",
+        text: "2 ready tasks",
+        ttl: "persistent",
+        display: true,
+      });
+
+      const [result] = await pi.trigger("before_agent_start", {}, usageCtx);
+
+      expect(result).toMatchObject({
+        message: {
+          content: "<system-reminder>\nDCP: compress silently\nTasks: 2 ready tasks\nContext: 68k / 200k tokens (34%).\n</system-reminder>",
+          display: true,
+          details: {
+            displayText: "DCP: compress silently\nTasks: 2 ready tasks\nContext: 68k / 200k tokens (34%).",
+          },
+        },
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_REMINDERS_DEBUG;
+      } else {
+        process.env.PI_REMINDERS_DEBUG = previous;
+      }
+    }
+  });
+
+  test("/reminders command saves debug show-all setting", async () => {
+    const previous = process.env.PI_REMINDERS_DEBUG;
+    delete process.env.PI_REMINDERS_DEBUG;
+    const cwd = mkdtempSync(join(tmpdir(), "pi-reminders-test-"));
+    try {
+      const pi = new MockPi();
+      registerReminderExtension(pi as any);
+      const command = pi.commands.get("reminders");
+      expect(command).toBeDefined();
+
+      await command!.handler("", {
+        cwd,
+        ui: {
+          select: async () => "on",
+          notify: () => {},
+        },
+      });
+
+      pi.events.emit(REMINDER_UPSERT_EVENT, {
+        source: "dcp",
+        id: "hidden",
+        text: "compress silently",
+        display: false,
+      });
+
+      const [result] = await pi.trigger("before_agent_start", {}, { ...usageCtx, cwd });
+      expect(result).toMatchObject({
+        message: {
+          details: {
+            displayText: "DCP: compress silently\nContext: 68k / 200k tokens (34%).",
+          },
+        },
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      if (previous === undefined) {
+        delete process.env.PI_REMINDERS_DEBUG;
+      } else {
+        process.env.PI_REMINDERS_DEBUG = previous;
+      }
+    }
   });
 
   test("all-hidden reminders are model-visible but not displayed in chat", async () => {

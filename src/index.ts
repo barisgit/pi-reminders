@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth, type Component } from "@mariozechner/pi-tui";
+import { loadConfig, saveConfig, type RemindersConfig } from "./config.js";
 import { writeReminderDiagnostic } from "./debug.js";
 import { ReminderManager } from "./manager.js";
 import {
@@ -42,6 +43,17 @@ export function registerReminderExtension(
   manager = new ReminderManager(),
 ): ReminderManager {
   const eventBus = pi.events as any;
+  const cfg: RemindersConfig = {};
+
+  const refreshConfig = (cwd: string) => {
+    delete cfg.debugShowAllInTui;
+    Object.assign(cfg, loadConfig(cwd));
+  };
+
+  const debugShowAllInTui = (ctx?: unknown) => {
+    refreshConfig(resolveCwd(ctx));
+    return isDebugModeEnabled(cfg);
+  };
 
   writeReminderDiagnostic({
     event: "reminder_extension_init",
@@ -84,6 +96,7 @@ export function registerReminderExtension(
 
   pi.on("session_start", (_event, ctx: ExtensionLikeContext) => {
     manager.clearSession();
+    refreshConfig(resolveCwd(ctx));
     writeReminderDiagnostic({
       event: "reminder_session_start",
       sessionId: getSessionId(ctx),
@@ -101,7 +114,7 @@ export function registerReminderExtension(
   });
 
   pi.on("before_agent_start", (_event, ctx) => {
-    const announcement = manager.collectDueAnnouncement();
+    const announcement = manager.collectDueAnnouncement({ showHiddenInDisplay: debugShowAllInTui(ctx) });
     if (!announcement) return;
 
     const message = buildReminderMessage(announcement, getContextUsage(ctx));
@@ -111,13 +124,28 @@ export function registerReminderExtension(
   });
 
   (pi as any).on("context", (_event: any, ctx: any) => {
-    const announcement = manager.collectDueAnnouncement();
+    const announcement = manager.collectDueAnnouncement({ showHiddenInDisplay: debugShowAllInTui(ctx) });
     if (!announcement) return;
 
     const message = buildReminderMessage(announcement, getContextUsage(ctx));
     writeAnnouncementDiagnostic("reminder_context_message", message);
 
     pi.sendMessage(message, { deliverAs: "steer" });
+  });
+
+  pi.registerCommand("reminders", {
+    description: "Open pi-reminders settings",
+    handler: async (_args: string, ctx: any) => {
+      const cwd = resolveCwd(ctx);
+      refreshConfig(cwd);
+      const current = debugShowAllInTui(ctx) ? "on" : "off";
+      const choice = await ctx.ui.select("Reminders debug: show all in TUI", [`${current === "on" ? "[on]" : "on"}`, `${current === "off" ? "[off]" : "off"}`, "← Back"]);
+      if (!choice || choice === "← Back") return;
+
+      cfg.debugShowAllInTui = choice.includes("on");
+      saveConfig(cfg, cwd);
+      ctx.ui.notify(`Reminders debug show-all in TUI ${cfg.debugShowAllInTui ? "enabled" : "disabled"}`, "info");
+    },
   });
 
   pi.registerCommand("remind", {
@@ -174,12 +202,18 @@ function handleListRequest(manager: ReminderManager, request: ReminderListReques
   }
 }
 
+function isDebugModeEnabled(config: RemindersConfig): boolean {
+  const value = process.env.PI_REMINDERS_DEBUG?.trim().toLowerCase();
+  if (value) return value === "1" || value === "true" || value === "yes" || value === "on";
+  return config.debugShowAllInTui === true;
+}
+
 function buildReminderMessage(announcement: import("./manager.js").ReminderAnnouncement, usage: ContextUsage | undefined) {
   const sources = [...new Set(announcement.reminders.map((reminder) => reminder.source))].sort();
   const modelBody = includesDcpReminder(announcement.reminders)
     ? appendContextUsageLine(stripSystemReminderWrapper(announcement.text), usage)
     : stripSystemReminderWrapper(announcement.text);
-  const displayText = announcement.displayText && includesDcpReminder(announcement.reminders.filter((reminder) => reminder.display))
+  const displayText = announcement.displayText && includesDcpReminder(announcement.displayReminders)
     ? appendContextUsageLine(announcement.displayText, usage)
     : announcement.displayText;
   const content = `<system-reminder>\n${modelBody}\n</system-reminder>`;
@@ -262,6 +296,12 @@ function getCwd(ctx: ExtensionLikeContext | undefined): string | undefined {
   }
 }
 
+function resolveCwd(ctx: unknown): string {
+  if (isRecord(ctx) && typeof ctx.cwd === "string" && ctx.cwd.trim()) return ctx.cwd;
+  const sessionCwd = getCwd(ctx as ExtensionLikeContext | undefined);
+  return sessionCwd ?? process.env.PWD ?? process.cwd();
+}
+
 function extractTextContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -282,6 +322,9 @@ function padToWidth(line: string, width: number): string {
   return `${line}${" ".repeat(Math.max(0, width - visibleWidth(line)))}`;
 }
 
+const SYSTEM_REMINDER_MIN_BODY_WIDTH = 76;
+const SYSTEM_REMINDER_BODY_WIDTH_RATIO = 0.9;
+
 class SystemReminderComponent implements Component {
   constructor(
     private readonly content: string,
@@ -294,7 +337,12 @@ class SystemReminderComponent implements Component {
   render(width: number): string[] {
     if (width < 3) return [truncateToWidth("System Reminder", width)];
 
-    const bodyWidth = Math.max(1, Math.min(width - 2, 76));
+    const availableBodyWidth = width - 2;
+    const preferredBodyWidth = Math.max(
+      SYSTEM_REMINDER_MIN_BODY_WIDTH,
+      Math.floor(availableBodyWidth * SYSTEM_REMINDER_BODY_WIDTH_RATIO),
+    );
+    const bodyWidth = Math.max(1, Math.min(availableBodyWidth, preferredBodyWidth));
     const title = " System Reminder ";
     const titleText = truncateToWidth(title, bodyWidth, "");
     const border = (value: string) => this.theme.fg("accent", value);
